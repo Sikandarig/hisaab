@@ -449,7 +449,7 @@ function learn(note,cat){
   for(const w of String(note).toLowerCase().split(/\s+/)){
     if(w.length>=3&&!FILL.has(w)&&!/\d/.test(w)){S.learn[w]=cat;n++}
   }
-  const keys=Object.keys(S.learn);if(keys.length>300)for(const k of keys.slice(0,keys.length-300))delete S.learn[k];
+  const keys=Object.keys(S.learn);if(keys.length>120)for(const k of keys.slice(0,keys.length-120))delete S.learn[k];
   if(n)markDirty('settings');
   return n;
 }
@@ -486,12 +486,25 @@ function loadSettings(o){if(!o)return;S.rules=Array.isArray(o.rules)?o.rules:[];
 const setBody=()=>({rules:S.rules,budgets:S.budgets,learn:S.learn,cur:S.cur,demo:S.demo});
 const FIXED_API=String(window.HISAAB_API||'').trim();
 let apiUrl=FIXED_API||lget('hisaab-api');
+let transport=lget('hisaab-transport')||'fetch';
+function jsonp(fn,args){return new Promise((res,rej)=>{
+  const cb='__h'+Date.now().toString(36)+Math.random().toString(36).slice(2,7),s=document.createElement('script');
+  const done=()=>{clearTimeout(t);try{delete window[cb]}catch(e){}s.remove()};
+  const t=setTimeout(()=>{done();rej(new Error('The server did not answer. Check the link.'))},30000);
+  window[cb]=j=>{done();j&&j.error?rej(new Error(j.error)):res(j)};
+  s.onerror=()=>{done();rej(new Error('Could not reach the server link. Check that it is the Web app URL and that the new Code.gs is deployed.'))};
+  s.src=apiUrl+(apiUrl.includes('?')?'&':'?')+'cb='+cb+'&q='+encodeURIComponent(JSON.stringify({fn,args}));
+  document.head.appendChild(s);
+})}
 async function gs(fn,...args){
   if(!apiUrl)throw new Error('Server link is missing.');
-  const r=await fetch(apiUrl,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({fn,args})});
-  if(!r.ok)throw new Error('Server error '+r.status);
-  let j;try{j=await r.json()}catch(e){throw new Error('The server link did not answer. Check the link, and that the new Code.gs is deployed.')}
-  if(j&&j.error)throw new Error(j.error);return j;
+  if(transport==='fetch'){
+    try{
+      const r=await fetch(apiUrl,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({fn,args})});
+      const j=await r.json();if(j&&j.error)throw Object.assign(new Error(j.error),{server:true});return j;
+    }catch(e){if(e.server)throw e;transport='jsonp';lset('hisaab-transport','jsonp')}
+  }
+  return jsonp(fn,args);
 }
 const CK='hisaab-cache';
 function saveCache(){if(!pin)return;try{localStorage.setItem(CK,JSON.stringify({tx:S.tx,settings:setBody(),known:[...knownTx],knownSet,ver,sheetUrl}))}catch(e){}}
@@ -510,10 +523,20 @@ async function flush(){
   if(!ups.length&&!dels.length&&!settings){setSync('ok');return}
   saving=true;
   try{
-    const r=await gs('save',pin,ver,{ups,dels,settings});
-    if(r.lock){showLock(r.lock);throw new Error('locked')}
-    for(const t of ups)knownTx.set(t.id,JSON.stringify(t));for(const id of dels)knownTx.delete(id);if(settings)knownSet=sj;
-    if(r.state){if(!flushT)applyState(r.state,r.ver)}else ver=r.ver;
+    const batches=[];let b={ups:[],dels:[]},size=0;
+    const push=()=>{batches.push(b);b={ups:[],dels:[]};size=0};
+    for(const t of ups){const n=JSON.stringify(t).length;if(size+n>2400&&(b.ups.length||b.dels.length))push();b.ups.push(t);size+=n}
+    for(const id of dels){if(size+id.length+3>2400&&(b.ups.length||b.dels.length))push();b.dels.push(id);size+=id.length+3}
+    if(b.ups.length||b.dels.length||!batches.length)push();
+    batches[0].settings=settings;
+    let r=null,st=null;
+    for(const bt of batches){
+      r=await gs('save',pin,ver,bt);
+      if(r.lock){showLock(r.lock);throw new Error('locked')}
+      for(const t of bt.ups)knownTx.set(t.id,JSON.stringify(t));for(const id of bt.dels)knownTx.delete(id);if(bt.settings)knownSet=sj;
+      if(r.state)st=r.state;ver=r.ver;
+    }
+    if(st&&!flushT)applyState(st,r.ver);
     setSync('ok');saveCache();
   }catch(e){setSync('err');if(String(e&&e.message)!=='locked')toast('Could not save — check internet. It will retry.');setTimeout(()=>{if(!flushT&&!saving)markDirty()},8000)}
   saving=false;if(again){again=false;flush()}
