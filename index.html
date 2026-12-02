@@ -523,7 +523,7 @@ async function flush(){
   if(!ups.length&&!dels.length&&!settings){setSync('ok');return}
   saving=true;
   try{
-    const enc=o=>encodeURIComponent(JSON.stringify(o)).length,LIM=3500,batches=[];
+    const enc=o=>encodeURIComponent(JSON.stringify(o)).length,LIM=1200,batches=[];
     if(settings){
       const ks=Object.keys(settings.learn||{});let cut=false;
       while(enc(settings)>LIM&&ks.length){delete settings.learn[ks.shift()];cut=true}
